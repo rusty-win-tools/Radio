@@ -6,7 +6,7 @@ Listen to radio streams and podcast episodes on Windows. Add a stream URL or pre
 
 ## Windows downloads
 
-Sign in to GitHub with access to this repository. Check **Settings > System > About > System type** if you're unsure which file to use.
+Choose the download that matches **Settings > System > About > System type**. No GitHub account is required.
 
 | Your PC | Installer | Portable |
 | --- | --- | --- |
@@ -17,7 +17,9 @@ Sign in to GitHub with access to this repository. Check **Settings > System > Ab
 - **Portable:** Extract the ZIP to a folder and run `Radio.exe`. No setup is required.
 
 The [latest release](https://github.com/rusty-win-tools/Radio/releases/latest) includes standalone executables and checksums.
-To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt` (portable files) or `MSI-SHA256SUMS.txt` (installers).
+To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
+`Get-FileHash .\Radio-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
+Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
 
 ## Listen
 
@@ -52,6 +54,25 @@ No automatic network requests or playback at launch. Only use public addresses y
 `%LOCALAPPDATA%\Radio\library.json` stores normalized media and remote import URLs **including query strings**, titles, favorites, queue, last selection, positions, mute and volume. Don’t enter private or signed links. Appearance is stored separately in the same folder. Back up that file before replacing an unreadable library.
 
 Playback depends on the Windows media components, installed codecs, network and source. No offline downloads, DRM login or guaranteed support for every streaming protocol. If playback fails, check sound output and network, try **Retry**, or edit the URL. Import a playlist rather than playing it as audio. On Windows N, check whether the Microsoft Media Feature Pack is available in Optional features.
+
+## Worksets and offline guide
+
+Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
+saved worksets and the built-in guide. Press Enter to open the first matching page.
+Choose **Build**, add pages in the order you use them, rearrange the steps and
+save a named workset. Reopen it under **Saved** and choose a step to go there.
+Press **Ctrl+Alt+J** again to pick up at the next step. A step changes the view;
+it never automatically runs a command. Up to 24 worksets are stored locally in
+`worksets.txt` alongside appearance settings.
+
+To reuse inputs, drop them into the app first. **Attach last drop** adds up to
+64 local paths to a draft. Saving records the paths in plain text, not the files
+or unsaved changes. Review the list and use **Open inputs in this view** to send
+it through the normal drop handler. Existing format and item limits still apply.
+Removing a workset never removes source files.
+
+From Hub or a shortcut, `Radio.exe --handoff "C:\Example\input"` routes local
+paths through the same import flow at startup. Use supported input types only.
 
 ## Build
 
