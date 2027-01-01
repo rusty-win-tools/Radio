@@ -54,11 +54,18 @@ Compare the hash with the entry in [SHA256SUMS.txt](https://github.com/rusty-win
 
 ## Privacy and troubleshooting
 
-No automatic network requests or playback at launch. Only use public addresses you’re authorized to access. Prefer HTTPS. Requests expose your network address and the URL to the destination. Feed/playlist retrieval uses Windows WinHTTP without automatic authentication, cookies or redirects. Playback uses Windows MediaPlayer, which can follow server redirects and request media segments. There’s no account, telemetry, directory search, artwork fetch or upload of your library.
+No automatic playback or media requests at launch. Only use public addresses you’re authorized to access. Prefer HTTPS. Requests expose your network address and the URL to the destination. Feed/playlist retrieval uses Windows WinHTTP without automatic authentication, cookies or redirects. Playback uses Windows MediaPlayer, which can follow server redirects and request media segments. There’s no account, telemetry, directory search, artwork fetch or upload of your library.
 
 `%LOCALAPPDATA%\Rusty\Radio.WinUI\library.json` stores normalized media and remote import URLs **including query strings**, titles, favorites, queue, last selection, positions, mute and volume. Don’t enter private or signed links. Appearance is stored separately in the same folder. Back up that file before replacing an unreadable library.
 
 Playback depends on the Windows media components, installed codecs, network and source. No offline downloads, DRM login or guaranteed support for every streaming protocol. If playback fails, check sound output and network, try **Retry**, or edit the URL. Import a playlist rather than playing it as audio. On Windows N, check whether the Microsoft Media Feature Pack is available in Optional features.
+
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
 
 ## Worksets and offline guide
 
