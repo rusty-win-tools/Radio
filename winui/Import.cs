@@ -77,7 +77,7 @@ public sealed partial class MainWindow
 
     private static ComboBox KindBox()
     {
-        var box = new ComboBox { Header = "Entry type", MinWidth = 150 };
+        var box = new ComboBox { Header = "Entry type", HorizontalAlignment = HorizontalAlignment.Stretch };
         box.Items.Add("Station");
         box.Items.Add("Episode");
         box.SelectedIndex = 0;
@@ -100,8 +100,9 @@ public sealed partial class MainWindow
             Notify("Saved locally. Choose Play to connect.", InfoBarSeverity.Success);
         }, true);
         var direct = Card(RadioStack(Heading("Direct stream or episode"),
-            RadioNote("Use a direct audio link, not the broadcaster’s web page. Prefer HTTPS. URLs including query strings are saved locally; do not use private or signed links."),
-            _kind, title, address, HttpWarning(address), add));
+            RadioNote("Use a direct audio link, not the broadcaster’s web page."),
+            address, HttpWarning(address), title, add,
+            RustyUi.Inset(RadioNote("Prefer HTTPS. URLs including query strings are saved locally. Do not use private or signed links."))));
         var file = ActionButton("Open local file", async () =>
         {
             string? path = await OpenFileAsync(".rss", ".atom", ".xml", ".m3u", ".m3u8", ".pls", ".txt");
@@ -115,10 +116,12 @@ public sealed partial class MainWindow
                 return;
             await PreviewImportAsync("web", url);
         });
-        var sources = Card(RadioStack(Heading("Import podcasts and playlists"),
-            RadioNote("Open or drop one UTF-8 document up to 4 MiB. RSS and Atom enclosures become episodes. For M3U, PLS and URL lists choose the entry type above. Review before adding."),
-            _feed, HttpWarning(_feed), RadioRow(web, file), _paste, ActionButton("Preview pasted text", () => PreviewImportAsync("paste", _paste.Text))));
-        _sources.Content = RadioStack(direct, sources);
+        var sources = Card(RadioStack(Heading("Podcast or playlist"),
+            RadioNote("Fetch a public document or drop one UTF-8 file up to 4 MiB. Review the entries before adding them."),
+            _feed, HttpWarning(_feed), RustyUi.Toolbar(web, file), _paste, ActionButton("Preview pasted text", () => PreviewImportAsync("paste", _paste.Text))));
+        var typeHint = RadioNote("Entry type applies to direct links, M3U, PLS and URL lists. RSS and Atom audio enclosures always become episodes.");
+        typeHint.VerticalAlignment = VerticalAlignment.Bottom;
+        _sources.Content = RadioStack(RustyUi.Pair(_kind, typeHint, 480, .5), RustyUi.Pair(direct, sources, 680, .88));
         _importScroll.Content = RadioStack(_review, _sources);
         return _importScroll;
     }
@@ -134,6 +137,7 @@ public sealed partial class MainWindow
         var previous = _review.Children.OfType<FrameworkElement>().ToArray();
         foreach (var element in previous) element.Visibility = Visibility.Collapsed;
         var running = new ProgressBar { IsIndeterminate = true };
+        AutomationProperties.SetName(running, "Preparing import preview");
         var notice = RadioNote("Preparing the preview…");
         var pending = RadioStack(notice, running);
         if (mode == "web")
@@ -166,7 +170,7 @@ public sealed partial class MainWindow
                 var destination = redirect.GetString() ?? "";
                 _review.Children.Add(Card(RadioStack(Heading("Review redirect"),
                     RadioNote("No request has been made to this destination."), RadioNote(destination),
-                    RadioRow(ActionButton("Use this address", () =>
+                    RustyUi.Toolbar(ActionButton("Use this address", () =>
                     {
                         _feed.Text = destination;
                         _review.Children.Clear();
@@ -198,12 +202,13 @@ public sealed partial class MainWindow
         ulong ticket = response.GetProperty("ticket").GetUInt64();
         var tracks = response.GetProperty("tracks").Deserialize<Track[]>(JsonSerializerOptions.Web) ?? [];
         var saved = response.GetProperty("savedTracks").Deserialize<Track[]>(JsonSerializerOptions.Web) ?? [];
-        var header = Heading($"{tracks.Length} new · {response.GetProperty("existing")} in library · {response.GetProperty("skipped")} skipped");
+        var header = Heading($"{tracks.Length:N0} new · {response.GetProperty("existing")} in library · {response.GetProperty("skipped")} skipped");
+        header.TextWrapping = TextWrapping.Wrap;
         var heading = RadioStack(header);
         if (saved.Length > 0)
         {
-            var duplicates = new ListView { MaxHeight = 180, ItemsSource = saved.Select(t => $"{t.Title}\n{t.Url}").ToArray() };
-            AutomationProperties.SetName(duplicates, "Addresses already in this library");
+            var duplicates = new ListView { MaxHeight = 180, ItemsSource = saved.Select((t, i) => Listing(t, i, false, t.Kind, true)).ToArray() };
+            ConfigureRadioList(duplicates, "Addresses already in this library");
             var detail = RadioNote("Select an entry to read its full address.");
             detail.IsTextSelectionEnabled = true;
             duplicates.SelectionChanged += (_, _) => detail.Text = duplicates.SelectedIndex < 0 ? "" : saved[duplicates.SelectedIndex].Url;
@@ -215,11 +220,12 @@ public sealed partial class MainWindow
             _review.Children.Add(Card(RadioStack(heading, RadioNote("No new entries. Existing items were not replaced."), DismissPreview())));
             return;
         }
-        var labels = tracks.Select((track, i) => $"{i + 1}. {track.Summary}\n{track.Url}").ToArray();
-        var list = new ListView { ItemsSource = labels, SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 265 };
-        AutomationProperties.SetName(list, "Choose new stations or episodes to add");
-        var selection = RadioNote("Review each address before adding. Nothing plays automatically.");
+        var entries = tracks.Select((track, i) => Listing(track, i, true, track.Kind, true)).ToArray();
+        var list = new ListView { ItemsSource = entries, SelectionMode = ListViewSelectionMode.Multiple, MaxHeight = 330 };
+        ConfigureRadioList(list, "Choose new stations or episodes to add");
+        var selection = RadioNote("Select one or more entries to see the complete address.");
         selection.IsTextSelectionEnabled = true;
+        var selectedCount = Heading("None selected");
         var add = RadioButton("Add", () => Import(false), true);
         var queue = RadioButton("Add + queue", () => Import(true));
         add.IsEnabled = queue.IsEnabled = false;
@@ -227,13 +233,13 @@ public sealed partial class MainWindow
         {
             add.IsEnabled = queue.IsEnabled = list.SelectedItems.Count > 0;
             add.Content = $"Add {list.SelectedItems.Count}";
-            if (list.SelectedItems.LastOrDefault() is string selected) selection.Text = $"{list.SelectedItems.Count} selected\n{selected}";
-            else selection.Text = "Select one or more entries.";
+            selectedCount.Text = $"{list.SelectedItems.Count:N0} selected";
+            selection.Text = list.SelectedItems.LastOrDefault() is RadioListing selected
+                ? selected.Description : "Select one or more entries to see the complete address.";
         };
         async Task Import(bool queue)
         {
-            var selected = list.SelectedItems.Cast<string>().ToHashSet();
-            var indices = Enumerable.Range(0, labels.Length).Where(i => selected.Contains(labels[i])).ToArray();
+            var indices = list.SelectedItems.Cast<RadioListing>().Select(item => item.Index).Order().ToArray();
             if (indices.Length == 0) throw new InvalidOperationException("Select items to add.");
             await UpdateRadioAsync(new { op = "import", ticket, indices, queue });
             _review.Children.Clear();
@@ -243,9 +249,12 @@ public sealed partial class MainWindow
             GoTo(queue ? 3 : tracks[indices[0]].Kind == "Episode" ? 1 : 0);
             Notify($"Added {indices.Length} entries. Existing items were preserved.", InfoBarSeverity.Success);
         }
-        _review.Children.Add(Card(RadioStack(heading, list, selection,
-            RadioRow(ActionButton("All new", () => { list.SelectAll(); return Task.CompletedTask; }),
-                ActionButton("None", () => { list.SelectedItems.Clear(); return Task.CompletedTask; }),
-                add, queue, DismissPreview()))));
+        var choices = RustyUi.Toolbar(ActionButton("All new", () => { list.SelectAll(); return Task.CompletedTask; }),
+            ActionButton("None", () => { list.SelectedItems.Clear(); return Task.CompletedTask; }));
+        var selectedAddress = new ScrollViewer { Content = selection, MaxHeight = 135 };
+        AutomationProperties.SetName(selectedAddress, "Last selected entry and full address");
+        var review = RustyUi.Inset(RadioStack(selectedCount, RadioNote("Review each address. Adding entries does not start playback."),
+            selectedAddress, RustyUi.Toolbar(add, queue, DismissPreview())));
+        _review.Children.Add(Card(RadioStack(heading, RustyUi.Pair(RadioStack(choices, list), review, 650, 1.2))));
     }
 }

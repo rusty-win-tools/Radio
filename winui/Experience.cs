@@ -21,18 +21,22 @@ public sealed partial class MainWindow
     private sealed record EntryDraft(string Title, string Url, string Kind);
     private readonly Dictionary<string, EntryDraft> _drafts = [];
     private readonly Grid _radio = new() { RowSpacing = 12 };
-    private readonly Grid _browser = new() { RowSpacing = 10, ColumnSpacing = 16 };
+    private readonly Grid _browser = new() { RowSpacing = 10 };
+    private readonly RadioRows _radioRows = new();
     private readonly ListView _tracks = new() { SelectionMode = ListViewSelectionMode.Single };
+    private readonly ScrollViewer _emptyLibrary = new() { Visibility = Visibility.Collapsed };
+    private Grid? _libraryPanes;
     private readonly StackPanel _detail = new() { Spacing = 10 };
     private readonly TextBox _search = new() { PlaceholderText = "Search titles, feeds and addresses" };
     private readonly TextBlock _count = Caption("");
+    private readonly TextBlock _phase = RustyUi.Cell("Stopped", muted: true);
     private readonly TextBlock _now = Label("No playback");
     private readonly ProgressRing _waiting = new() { Width = 20, Height = 20, IsActive = false, Visibility = Visibility.Collapsed };
     private readonly TextBlock _status = RadioNote("");
     private readonly InfoBar _storageWarning = new() { Severity = InfoBarSeverity.Warning, IsClosable = false };
-    private readonly TextBlock _elapsed = Caption("");
-    private readonly TextBlock _level = Caption("Volume");
-    private readonly Slider _volume = new() { Maximum = 100, Width = 130, StepFrequency = 1, Value = 45 };
+    private readonly TextBlock _elapsed = RustyUi.Cell("", numeric: true);
+    private readonly TextBlock _level = RustyUi.Cell("Volume", numeric: true, muted: true);
+    private readonly Slider _volume = new() { Maximum = 100, StepFrequency = 1, Value = 45 };
     private readonly Slider _seek = new() { Minimum = 0, Maximum = 1, StepFrequency = 1 };
     private readonly CheckBox _autoplay = new() { Content = "Continue through queue" };
     private readonly StackPanel _transport = new() { Spacing = 5 };
@@ -44,13 +48,14 @@ public sealed partial class MainWindow
     private RadioState? _reading;
     private Track[] _filtered = [];
     private int _radioPage;
-    private bool _radioBusy, _readingTick, _settingSeek, _seeking, _draggingSeek, _volumePending;
+    private bool _radioBusy, _readingTick, _settingSeek, _seeking, _draggingSeek, _volumePending, _filtering;
     private Task? _libraryLoad;
 
     private static TextBlock RadioNote(string message)
     {
         var note = Caption(message);
         note.TextWrapping = TextWrapping.Wrap;
+        note.TextTrimming = TextTrimming.None;
         return note;
     }
 
@@ -61,11 +66,23 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static StackPanel RadioRow(params UIElement[] children)
+    private void ConfigureRadioList(ListView list, string label)
     {
-        var panel = RadioStack(children);
-        panel.Orientation = Orientation.Horizontal;
-        return panel;
+        list.ItemContainerStyle = StyleFor("ResultItem");
+        list.ItemTemplate = (DataTemplate)_radioRows["RadioEntry"];
+        AutomationProperties.SetName(list, label);
+    }
+
+    private static RadioListing Listing(Track track, int index, bool numbered, string status, bool showAddress = false)
+    {
+        string number = numbered ? $"{index + 1:N0}" : "";
+        string collection = track.Collection.Length == 0 ? track.Kind : track.Collection;
+        string subtitle = track.Url;
+        if (!showAddress && Uri.TryCreate(track.Url, UriKind.Absolute, out var address)) subtitle = $"{collection} · {address.Host}";
+        string description = (numbered ? $"{number}. " : "") + track.Summary
+            + (status.Length > 0 && status != collection ? $" · {status}" : "") + $"\n{track.Url}";
+        return new(index, number, (track.Favorite ? "★  " : "") + track.Title, subtitle, status,
+            track.Resume > 0 ? $"Resume {RadioTime(track.Resume)}" : "", description);
     }
 
     private static string RadioTime(long seconds) => seconds >= 3600
@@ -104,28 +121,48 @@ public sealed partial class MainWindow
         _radio.RowDefinitions.Add(new RowDefinition());
         _radio.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _radio.Children.Add(_storageWarning);
-        _browser.ColumnDefinitions.Add(new ColumnDefinition());
-        _browser.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
         _browser.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _browser.RowDefinitions.Add(new RowDefinition());
-        AutomationProperties.SetName(_tracks, "Radio library");
+        ConfigureRadioList(_tracks, "Radio library");
         AutomationProperties.SetName(_search, "Search titles, feeds and addresses");
+        ToolTipService.SetToolTip(_search, "Search the current library view (Ctrl+F)");
         _clearQueue = RadioButton("Clear queue", async () =>
         {
             if (await ConfirmAsync("Clear upcoming items?", "Your library and current playback are unchanged.", "Clear"))
                 await UpdateRadioAsync(new { op = "clear", consent = true });
         });
-        var filter = Row(_count, _search, _clearQueue);
-        Grid.SetColumnSpan(filter, 2);
-        _browser.Children.Add(filter);
+        var queueHelp = RadioNote("Items leave the queue when started. Choose Next to leave a live station.");
+        _count.VerticalAlignment = VerticalAlignment.Center;
+        _browser.Children.Add(Row(_count, new Grid { Children = { _search, queueHelp } }, _clearQueue));
         _search.TextChanged += (_, _) => FilterRadio();
-        _tracks.SelectionChanged += (_, _) => ShowRadioDetail();
-        Grid.SetRow(_tracks, 1);
-        _browser.Children.Add(_tracks);
+        var library = Card(_tracks);
+        library.Padding = new Thickness(4);
         var scroll = new ScrollViewer { Content = _detail };
-        Grid.SetColumn(scroll, 1);
-        Grid.SetRow(scroll, 1);
-        _browser.Children.Add(scroll);
+        _tracks.SelectionChanged += (_, _) =>
+        {
+            if (_filtering) return;
+            ShowRadioDetail();
+            scroll.ChangeView(null, 0, null, true);
+        };
+        var panes = RustyUi.Cells((library, 1.22), (scroll, 1));
+        _libraryPanes = panes;
+        panes.RowDefinitions.Add(new RowDefinition());
+        panes.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
+        panes.SizeChanged += (_, args) =>
+        {
+            bool stacked = args.NewSize.Width < 675;
+            if (stacked == (Grid.GetRow(scroll) == 1)) return;
+            Grid.SetColumnSpan(library, stacked ? 2 : 1);
+            Grid.SetColumnSpan(scroll, stacked ? 2 : 1);
+            Grid.SetColumn(scroll, stacked ? 0 : 1);
+            Grid.SetRow(scroll, stacked ? 1 : 0);
+            panes.RowDefinitions[1].Height = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            panes.RowSpacing = stacked ? 10 : 0;
+        };
+        Grid.SetRow(panes, 1);
+        _browser.Children.Add(panes);
+        Grid.SetRow(_emptyLibrary, 1);
+        _browser.Children.Add(_emptyLibrary);
         Grid.SetRow(_browser, 1);
         _radio.Children.Add(_browser);
         var import = BuildImport();
@@ -149,6 +186,7 @@ public sealed partial class MainWindow
                 _browser.Visibility = ShowIf(index != 4);
                 _importScroll.Visibility = ShowIf(index == 4);
                 _clearQueue.Visibility = ShowIf(index == 3);
+                queueHelp.Visibility = ShowIf(index == 3);
                 _search.Visibility = ShowIf(index != 3);
                 await EnsureLibraryAsync();
                 FilterRadio();
@@ -216,7 +254,7 @@ public sealed partial class MainWindow
     private async Task EnsureLibraryAsync()
     {
         if (_library != null) return;
-        _status.Text = "Opening this preview’s local library…";
+        _status.Text = "Opening Radio’s local library…";
         bool initial = _libraryLoad == null;
         try
         {
@@ -240,7 +278,7 @@ public sealed partial class MainWindow
 
     private void FilterRadio(string? preferred = null)
     {
-        if (_library == null || _radioPage == 4) return;
+        if (_library == null || _radioPage == 4 || _libraryPanes == null) return;
         string? selected = preferred ?? SelectedTrack()?.Url;
         if (_radioPage == 3)
         {
@@ -258,14 +296,41 @@ public sealed partial class MainWindow
             }).Where(item => $"{item.Title} {item.Collection} {item.Url}".Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray();
         }
         var queued = _library.Queue.ToHashSet();
-        _tracks.ItemsSource = _filtered.Select((t, i) =>
+        _filtering = true;
+        try
         {
-            string prefix = _radioPage == 3 ? $"{i + 1}. " : t.Url == _library.Last ? "Current · " : queued.Contains(t.Url) ? "Queued · " : "";
-            return $"{prefix}{t.Summary}\n{t.Url.Split('/').ElementAtOrDefault(2)}";
-        }).ToArray();
-        _count.Text = $"{_filtered.Length:N0} items";
-        _tracks.SelectedIndex = _filtered.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(_filtered, t => t.Url == selected));
+            _tracks.ItemsSource = _filtered.Select((t, i) => Listing(t, i, _radioPage == 3,
+                t.Url == _library.Last ? "Current" : _radioPage != 3 && queued.Contains(t.Url) ? "Queued" : "")).ToArray();
+            _tracks.SelectedIndex = _filtered.Length == 0 ? -1 : Math.Max(0, Array.FindIndex(_filtered, t => t.Url == selected));
+            if ((preferred != null || _radioPage == 3) && _tracks.SelectedItem != null)
+                _tracks.ScrollIntoView(_tracks.SelectedItem);
+        }
+        finally { _filtering = false; }
+        _count.Text = _filtered.Length == 1 ? "1 item" : $"{_filtered.Length:N0} items";
+        _libraryPanes.Visibility = ShowIf(_filtered.Length > 0);
+        _emptyLibrary.Visibility = ShowIf(_filtered.Length == 0);
+        if (_filtered.Length == 0) _emptyLibrary.Content = EmptyRadioView();
         ShowRadioDetail();
+    }
+
+    private FrameworkElement EmptyRadioView()
+    {
+        if (_radioPage != 3 && !string.IsNullOrWhiteSpace(_search.Text))
+            return RadioStack(RustyUi.Empty("\uE721", "No matching entries", "Search by title, collection or address."),
+                ActionButton("Clear search", () =>
+                {
+                    _search.Text = "";
+                    _search.Focus(FocusState.Keyboard);
+                    return Task.CompletedTask;
+                }));
+        return _radioPage switch
+        {
+            3 => RustyUi.Empty("\uE8FD", "Queue is empty",
+                "Queue stations or episodes from your library. Before playing, choose Continue through queue to review the upcoming addresses."),
+            2 => RustyUi.Empty("\uE734", "No favorites yet", "Choose Favorite on a station or episode to find it here."),
+            1 => RustyUi.Empty("\uE8D6", "No episodes yet", "Use Add & import to preview a podcast feed or add a direct audio address. Nothing plays automatically."),
+            _ => RustyUi.Empty("\uE93E", "No stations yet", "Use Add & import to save a public stream address, or drop a local playlist here to review it.")
+        };
     }
 
     private Track? SelectedTrack() => _tracks.SelectedIndex >= 0 && _tracks.SelectedIndex < _filtered.Length
@@ -277,38 +342,41 @@ public sealed partial class MainWindow
         if (_library == null) return;
         if (SelectedTrack() is not { } item)
         {
-            string message = _radioPage switch
-            {
-                3 => "Queue stations and episodes from your library. Starting one removes it from the queue. Select Continue through queue before playing to review the upcoming addresses.",
-                2 => "Choose Favorite on an entry to find it here. Clear search to see all favorites.",
-                _ => _search.Text.Length > 0 ? "No matching entries. Try a different search." : "Add a direct public audio address or preview a feed or playlist. Nothing starts automatically."
-            };
-            _detail.Children.Add(Card(RadioStack(Heading("No items to show"), RadioNote(message),
-                ActionButton("Add & import", OpenRadioFormAsync))));
+            if (_filtered.Length > 0)
+                _detail.Children.Add(RustyUi.Empty("\uE768", "Choose an entry", "Select a title to inspect its address and playback options."));
             return;
         }
         var title = Heading(item.Title);
         title.TextWrapping = TextWrapping.Wrap;
+        title.TextTrimming = TextTrimming.None;
         var address = RadioNote(item.Url);
         address.IsTextSelectionEnabled = true;
-        var commands = RadioRow(RadioButton(item.Resume > 0 ? "Resume" : "Play", () => PlayRadioAsync(item), true),
-            RadioButton(item.Favorite ? "Unfavorite" : "Favorite", () => UpdateRadioAsync(new { op = "favorite", target = item.Url })));
+        var commands = new List<UIElement>
+        {
+            RadioButton(item.Resume > 0 ? "Resume" : "Play", () => PlayRadioAsync(item), true),
+            RadioButton(item.Favorite ? "Unfavorite" : "Favorite", () => UpdateRadioAsync(new { op = "favorite", target = item.Url }))
+        };
         if (_radioPage != 3)
         {
-            var queue = RadioButton("Queue", () => UpdateRadioAsync(new { op = "enqueue", target = item.Url }));
-            queue.IsEnabled = !_library.Queue.Contains(item.Url);
-            commands.Children.Add(queue);
+            bool queued = _library.Queue.Contains(item.Url);
+            var queue = RadioButton(queued ? "Queued" : "Queue", () => UpdateRadioAsync(new { op = "enqueue", target = item.Url }));
+            queue.IsEnabled = !queued;
+            commands.Add(queue);
         }
-        var detail = RadioStack(title, RadioNote(item.Kind + (item.Collection.Length > 0 ? $"  ·  {item.Collection}" : "")), address, commands);
+        var detail = RadioStack(title, RadioNote(item.Kind + (item.Collection.Length > 0 ? $"  ·  {item.Collection}" : "")),
+            RustyUi.Toolbar([.. commands]));
         if (item.Resume > 0) detail.Children.Add(RadioNote($"Resume at {RadioTime(item.Resume)} if supported."));
         if (_radioPage == 3)
         {
-            var up = RadioButton("Up", () => UpdateRadioAsync(new { op = "up", target = item.Url }));
-            var down = RadioButton("Down", () => UpdateRadioAsync(new { op = "down", target = item.Url }));
+            var up = RadioButton("Move up", () => UpdateRadioAsync(new { op = "up", target = item.Url }));
+            var down = RadioButton("Move down", () => UpdateRadioAsync(new { op = "down", target = item.Url }));
             up.IsEnabled = _tracks.SelectedIndex > 0;
             down.IsEnabled = _tracks.SelectedIndex + 1 < _filtered.Length;
-            detail.Children.Add(RadioRow(up, down, RadioButton("Unqueue", () => UpdateRadioAsync(new { op = "dequeue", target = item.Url }))));
+            detail.Children.Add(RustyUi.Toolbar(up, down, RadioButton("Unqueue", () => UpdateRadioAsync(new { op = "dequeue", target = item.Url }))));
         }
+        var urlView = new ScrollViewer { Content = address, MaxHeight = 100 };
+        AutomationProperties.SetName(urlView, "Direct audio address");
+        detail.Children.Add(RustyUi.Inset(urlView));
         if (item.Source != null)
         {
             var reopen = ActionButton("Reopen import source", async () =>
@@ -364,10 +432,10 @@ public sealed partial class MainWindow
             ShowRadioDetail();
             return Task.CompletedTask;
         });
-        detail.Children.Add(new Expander { Header = "Edit or remove", HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, IsExpanded = draft != current,
-            Content = RadioStack(name, url, HttpWarning(url), kind, RadioRow(save, reset, remove)) });
         _detail.Children.Add(Card(detail));
+        _detail.Children.Add(new Expander { Header = "Edit or remove", HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, IsExpanded = draft != current,
+            Content = RadioStack(name, url, HttpWarning(url), kind, RustyUi.Toolbar(save, reset, remove)) });
     }
 
     private FrameworkElement BuildTransport()
@@ -402,34 +470,38 @@ public sealed partial class MainWindow
         _stop = RadioButton("Stop", () => UpdateRadioAsync(new { op = "stop" }));
         _next = RadioButton("Next", PlayNextAsync);
         _mute = RadioButton("Mute", () => VolumeAsync(_library?.Muted != true));
+        _toggle.MinWidth = 86;
+        _mute.MinWidth = 84;
+        ToolTipService.SetToolTip(_toggle, "Play, pause or resume (Ctrl+Space)");
+        ToolTipService.SetToolTip(_stop, "Stop playback (Ctrl+.)");
+        ToolTipService.SetToolTip(_next, "Play the next queued item (Ctrl+Right)");
+        ToolTipService.SetToolTip(_mute, "Toggle mute (Ctrl+M)");
+        ToolTipService.SetToolTip(_autoplay, "Review upcoming addresses before playback. New queue entries are never approved automatically.");
         _queueLink = ActionButton("Queue", () => { GoTo(3); return Task.CompletedTask; });
         _autoplay.Click += async (_, _) =>
         {
             if (_reading is not { Active: true, Remaining: > 0 }) return;
             await GuardAsync(() => RadioWorkAsync(() => UpdateRadioAsync(new { op = "stopAuto" })));
         };
-        var commands = RadioRow(_toggle, _stop, _next, _queueLink);
-        var volume = RadioRow(_level, _volume, _mute);
-        var controls = new Grid { RowSpacing = 4, ColumnSpacing = 10 };
-        controls.ColumnDefinitions.Add(new ColumnDefinition());
-        controls.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        controls.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        controls.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        controls.Children.Add(commands);
-        controls.Children.Add(volume);
-        controls.SizeChanged += (_, args) =>
-        {
-            bool stacked = args.NewSize.Width < 685;
-            Grid.SetColumn(volume, stacked ? 0 : 1);
-            Grid.SetRow(volume, stacked ? 1 : 0);
-        };
-        _transport.Children.Add(Row(_waiting, _now, _autoplay));
-        _transport.Children.Add(_status);
-        _transport.Children.Add(controls);
-        _seekTools.Children.Add(Row(RadioButton("−15 s", () => SeekAsync((_reading?.Position ?? 0) - 15)), _seek,
-            RadioRow(RadioButton("+30 s", () => SeekAsync((_reading?.Position ?? 0) + 30)), _elapsed)));
+        var commands = RustyUi.Toolbar(_toggle, _stop, _next, _queueLink);
+        var phase = RustyUi.Inset(_phase);
+        phase.Padding = new Thickness(8, 3, 8, 3);
+        _autoplay.HorizontalAlignment = HorizontalAlignment.Right;
+        var playing = Row(phase, _now, _waiting);
+        _transport.Children.Add(RustyUi.Pair(playing, _autoplay, 655, 1.45));
+        _status.IsTextSelectionEnabled = true;
+        _transport.Children.Add(new ScrollViewer { Content = _status, MaxHeight = 60 });
+        _transport.Children.Add(RustyUi.Pair(commands, Row(_level, _volume, _mute), 650, 1.2));
+        var back = RadioButton("−15 s", () => SeekAsync((_reading?.Position ?? 0) - 15));
+        var forward = RadioButton("+30 s", () => SeekAsync((_reading?.Position ?? 0) + 30));
+        AutomationProperties.SetName(back, "Skip back 15 seconds");
+        AutomationProperties.SetName(forward, "Skip forward 30 seconds");
+        _elapsed.MinWidth = 105;
+        _seekTools.Children.Add(Row(RustyUi.Toolbar(back, forward), _seek, _elapsed));
         _transport.Children.Add(_seekTools);
-        return Card(_transport);
+        var player = Card(_transport);
+        player.Padding = new Thickness(14, 8, 14, 8);
+        return player;
     }
 
     private async Task VolumeAsync(bool muted)
@@ -485,10 +557,15 @@ public sealed partial class MainWindow
             {
                 details.Children.Add(RadioNote($"Allow automatic playback of these {upcoming.Length} addresses in order. New items are not included."));
                 var map = library.Tracks.ToDictionary(t => t.Url);
-                var list = new ListView { MaxHeight = 190, ItemsSource = upcoming.Select(url => $"{map[url].Title}\n{url}").ToArray() };
-                AutomationProperties.SetName(list, "Reviewed queue addresses");
+                var list = new ListView
+                {
+                    MaxHeight = 190, ItemsSource = upcoming.Select((url, i) => Listing(map[url], i, true, map[url].Kind, true)).ToArray()
+                };
+                ConfigureRadioList(list, "Reviewed queue addresses");
                 var selected = RadioNote(upcoming[0]);
+                selected.IsTextSelectionEnabled = true;
                 list.SelectionChanged += (_, _) => selected.Text = list.SelectedIndex < 0 ? "" : upcoming[list.SelectedIndex];
+                list.SelectedIndex = 0;
                 details.Children.Add(list);
                 details.Children.Add(selected);
             }
@@ -527,7 +604,7 @@ public sealed partial class MainWindow
             _storageWarning.ActionButton = RadioButton(temporary ? "Enable saving" : "Retry save", async () =>
             {
                 if (temporary && !await ConfirmAsync("Keep this temporary library?",
-                    "Preserve the unreadable file in the preview folder under a backup name, then save this session as the new Radio library.", "Enable saving")) return;
+                    "Preserve the unreadable file in Radio’s local folder under a backup name, then save this session as the new Radio library.", "Enable saving")) return;
                 await UpdateRadioAsync(new { op = temporary ? "recover" : "retrySave", consent = true });
             });
         }
@@ -544,8 +621,9 @@ public sealed partial class MainWindow
             if (listChanged) FilterRadio();
         }
         string elapsed = state.Active && !state.Seekable && state.Position > 0 ? $"{RadioTime(state.Position)}  ·  " : "";
-        _now.Text = $"{state.Phase}  ·  {elapsed}{state.Title ?? "Select a station or episode"}";
-        ToolTipService.SetToolTip(_now, state.Target);
+        _phase.Text = state.Phase;
+        _now.Text = $"{elapsed}{state.Title ?? "Select a station or episode"}";
+        ToolTipService.SetToolTip(_now, state.Target == null ? null : $"{state.Title}\n{state.Target}");
         _status.Text = state.Message ?? "";
         _status.Visibility = ShowIf(_status.Text.Length != 0);
         _waiting.IsActive = state.Waiting;
