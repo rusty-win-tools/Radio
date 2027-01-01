@@ -65,7 +65,7 @@ fn lock_session(path: &Path) -> Result<File> {
         .truncate(false)
         .open(path)?;
     file.try_lock()
-        .context("Another Radio preview is open. Use its window or close it first.")?;
+        .context("Another Radio window is open. Use its window or close it first.")?;
     Ok(file)
 }
 
